@@ -431,17 +431,32 @@ export function registerHandlers(app: App, db: Database, config: Config) {
     if (accepting) {
       const content = storedContent(confession.text, confession.content);
       const top = warning ? contentFromText(`TW - ${warning}`) : content;
-      const published = await client.chat.postMessage({
-        channel: confession.postChannel,
-        text: messageFallback(`${id}: ${top.text}`),
-        mrkdwn: false,
-        parse: "none",
-        link_names: false,
-        blocks: contentBlocks(top, String(id), true),
-        unfurl_links: false,
-        unfurl_media: false,
-      });
-      if (!published.ts) throw new Error("Slack returned no publication timestamp");
+      let published;
+      try {
+        published = await client.chat.postMessage({
+          channel: confession.postChannel,
+          text: messageFallback(`${id}: ${top.text}`),
+          mrkdwn: false,
+          parse: "none",
+          link_names: false,
+          blocks: contentBlocks(top, String(id), true),
+          unfurl_links: false,
+          unfurl_media: false,
+        });
+        if (!published.ts) throw new Error("Slack returned no publication timestamp");
+      } catch (error) {
+        await db
+          .update(confessions)
+          .set({ status: "pending", warning: null, updatedAt: new Date() })
+          .where(
+            and(
+              eq(confessions.id, id),
+              eq(confessions.status, "publishing"),
+              isNull(confessions.postTs),
+            ),
+          );
+        throw error;
+      }
       await db.update(confessions).set({ postTs: published.ts }).where(eq(confessions.id, id));
       let contentTs: string | null = null;
       if (warning) {
@@ -531,16 +546,26 @@ export function registerHandlers(app: App, db: Database, config: Config) {
         if (body.channel?.id !== config.channels.review || !body.message?.ts) return;
         const id = Number(action.value);
         if (!Number.isSafeInteger(id) || id < 1) return;
-        if (
-          !(await decide(
+        let decided: boolean;
+        try {
+          decided = await decide(
             id,
             body.message.ts,
             body.user.id,
             actionId !== "reject_confession",
             actionId === "accept_meta" ? config.channels.meta : config.channels.post,
             client,
-          ))
-        ) {
+          );
+        } catch (error) {
+          console.error(`couldnt decide on post #${id}`, error);
+          await respond({
+            response_type: "ephemeral",
+            replace_original: false,
+            text: "something went wrong talking to slack. if the post didnt go out, it's back in the queue, try again in a sec!",
+          });
+          return;
+        }
+        if (!decided) {
           await respond({
             response_type: "ephemeral",
             replace_original: false,
