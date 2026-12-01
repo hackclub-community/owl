@@ -16,6 +16,7 @@ import {
   contentFromText,
   inputContent,
   storedContent,
+  revealHidden,
 } from "./content.js";
 
 const text = (value: string) => ({ type: "text" as const, text: value });
@@ -257,7 +258,9 @@ describe("sanitization and text parsing", () => {
     expect(
       contentFromBlocks(inlines({ type: "link", url, text: "label", style: { bold: true } })).block,
     ).toEqual(inlines({ ...text("label"), style: { bold: true } }));
-    expect(contentFromBlocks(inlines({ type: "link", url })).block).toEqual(inlines(text(url)));
+    expect(contentFromBlocks(inlines({ type: "link", url })).block).toEqual(
+      inlines(text(revealHidden(url))),
+    );
   });
 
   test("parses Slack text syntax, entities, emoji, safe URLs and punctuation", () => {
@@ -443,8 +446,85 @@ describe("hidden characters", () => {
     ["hi\u{E0068}", "hi[U+E0068]"],
     ["a\u{E0100}", "a[U+E0100]"],
     ["\u3164", "[U+3164]"],
+    ["a\u2800b\u2800\u2800", "a[U+2800]b[U+2800][U+2800]"],
   ])("reveals %j", (input, expected) => {
     expect(contentFromText(input).text).toBe(expected);
+  });
+
+  test("reveals nonstandard whitespace and disallowed Unicode categories", () => {
+    const points = [
+      0x00a0,
+      0x1680,
+      ...Array.from({ length: 11 }, (_, i) => 0x2000 + i),
+      0x2028,
+      0x2029,
+      0x202f,
+      0x205f,
+      0x3000,
+      0x0000,
+      0x000d,
+      0x0085,
+      0x00ad,
+      0x061c,
+      0x115f,
+      0x1160,
+      0x200c,
+      0x200d,
+      0x2060,
+      0xfe0f,
+      0xfeff,
+      0xffa0,
+      0xd800,
+      0xdc00,
+      0xe000,
+      0xf0000,
+      0x0378,
+      0xffff,
+      0xe0061,
+    ];
+    for (const point of points) {
+      const marker = `[U+${point.toString(16).toUpperCase().padStart(4, "0")}]`;
+      const input = `a${String.fromCodePoint(point)}b`;
+      expect(revealHidden(input)).toBe(`a${marker}b`);
+      expect(contentFromBlocks(inlines(text(input))).text).toBe(`a${marker}b`);
+    }
+  });
+
+  test("preserves multilingual text, accents, symbols and ordinary whitespace", () => {
+    const value = "Hello café e\u0301 Ελληνικά Русский العربية हिन्दी 日本語 中文 ∑ € — ! \t\n";
+    expect(revealHidden(value)).toBe(value);
+    expect(revealHidden(revealHidden("a\u2000b"))).toBe("a[U+2000]b");
+  });
+
+  test("reveals hidden characters in link targets even behind a label", () => {
+    const url = "https://example.com/a\u200Bb";
+    expect(contentFromBlocks(inlines({ type: "link", url })).block).toEqual(
+      inlines(text("https://example.com/a[U+200B]b")),
+    );
+    expect(contentFromBlocks(inlines({ type: "link", url, text: "site" })).block).toEqual(
+      inlines(text("site (https://example.com/a[U+200B]b)")),
+    );
+    expect(contentFromText(url).text).toBe("https://example.com/a[U+200B]b");
+    expect(contentFromBlocks(inlines({ type: "link", url: "bad\u2800" })).text).toBe("bad[U+2800]");
+  });
+
+  test("reveals hidden characters supplied through emoji metadata", () => {
+    expect(
+      contentFromBlocks(
+        inlines({
+          type: "emoji",
+          name: "blank",
+          unicode: "2800-200b",
+          style: { bold: true },
+        }),
+      ).block,
+    ).toEqual(inlines({ ...text("[U+2800][U+200B]"), style: { bold: true } }));
+    const emoji = {
+      type: "emoji" as const,
+      name: "family",
+      unicode: "1f468-200d-1f469-200d-1f467",
+    };
+    expect(contentFromBlocks(inlines(emoji)).block).toEqual(inlines(emoji));
   });
 
   test("leaves emoji sequences and ordinary text alone", () => {

@@ -11,7 +11,7 @@ export const MAX_BLOCK_TEXT = 2800;
 export const MAX_CONTENT_BYTES = 48 * 1024;
 
 const HIDDEN =
-  /(\p{RGI_Emoji})|[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Co}\p{Cn}[\p{Cc}--[\t\n]]]/gv;
+  /(\p{RGI_Emoji})|[\u2800\p{Default_Ignorable_Code_Point}[^\p{L}\p{M}\p{N}\p{P}\p{S} \t\n]]/gv;
 export const revealHidden = (text: string) =>
   text.replace(
     HIDDEN,
@@ -85,7 +85,14 @@ function inline(value: unknown): RichTextElement {
     case "link": {
       const url = string(node.url);
       const text = node.text === undefined ? undefined : revealHidden(string(node.text));
-      if (!safeURL(url)) return { type: "text", text: text ?? url, ...styled };
+      const revealedURL = revealHidden(url);
+      if (!safeURL(url)) return { type: "text", text: text ?? revealedURL, ...styled };
+      if (revealedURL !== url)
+        return {
+          type: "text",
+          text: text === undefined ? revealedURL : `${text} (${revealedURL})`,
+          ...styled,
+        };
       return { type: "link", url, ...(text === undefined ? {} : { text }), ...styled };
     }
     case "message_mention": {
@@ -119,6 +126,13 @@ function inline(value: unknown): RichTextElement {
         })
       )
         return invalid();
+      if (unicode !== undefined) {
+        const decoded = String.fromCodePoint(
+          ...unicode.split("-").map((part) => parseInt(part, 16)),
+        );
+        const revealed = revealHidden(decoded);
+        if (revealed !== decoded) return { type: "text", text: revealed, ...styled };
+      }
       return { type: "emoji", name, ...(unicode === undefined ? {} : { unicode }), ...styled };
     }
     case "channel":
