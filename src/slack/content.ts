@@ -13,11 +13,13 @@ export const MAX_CONTENT_BYTES = 48 * 1024;
 const HIDDEN =
   /(\p{RGI_Emoji})|[\u2800\p{Default_Ignorable_Code_Point}[^\p{L}\p{M}\p{N}\p{P}\p{S} \t\n]]/gv;
 export const revealHidden = (text: string) =>
-  text.replace(
-    HIDDEN,
-    (match, emoji?: string) =>
-      emoji ?? `[U+${match.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}]`,
-  );
+  text
+    .replaceAll("\u200B", "")
+    .replace(
+      HIDDEN,
+      (match, emoji?: string) =>
+        emoji ?? `[U+${match.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}]`,
+    );
 
 const invalid = (): never => {
   throw new Error("invalid or unsupported rich-text content");
