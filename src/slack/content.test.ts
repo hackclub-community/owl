@@ -441,7 +441,8 @@ describe("input, storage and headings", () => {
 
 describe("hidden characters", () => {
   test.each([
-    ["a\u200Bb", "a[U+200B]b"],
+    ["a\u200Bb", "ab"],
+    ["😭\u200B\u200B ok", "😭 ok"],
     ["abc\u202Edef", "abc[U+202E]def"],
     ["hi\u{E0068}", "hi[U+E0068]"],
     ["a\u{E0100}", "a[U+E0100]"],
@@ -497,14 +498,14 @@ describe("hidden characters", () => {
   });
 
   test("reveals hidden characters in link targets even behind a label", () => {
-    const url = "https://example.com/a\u200Bb";
+    const url = "https://example.com/a\u200Cb";
     expect(contentFromBlocks(inlines({ type: "link", url })).block).toEqual(
-      inlines(text("https://example.com/a[U+200B]b")),
+      inlines(text("https://example.com/a[U+200C]b")),
     );
     expect(contentFromBlocks(inlines({ type: "link", url, text: "site" })).block).toEqual(
-      inlines(text("site (https://example.com/a[U+200B]b)")),
+      inlines(text("site (https://example.com/a[U+200C]b)")),
     );
-    expect(contentFromText(url).text).toBe("https://example.com/a[U+200B]b");
+    expect(contentFromText(url).text).toBe("https://example.com/a[U+200C]b");
     expect(contentFromBlocks(inlines({ type: "link", url: "bad\u2800" })).text).toBe("bad[U+2800]");
   });
 
@@ -518,7 +519,7 @@ describe("hidden characters", () => {
           style: { bold: true },
         }),
       ).block,
-    ).toEqual(inlines({ ...text("[U+2800][U+200B]"), style: { bold: true } }));
+    ).toEqual(inlines({ ...text("[U+2800]"), style: { bold: true } }));
     const emoji = {
       type: "emoji" as const,
       name: "family",
