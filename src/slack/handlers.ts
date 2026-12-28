@@ -506,11 +506,11 @@ export function registerHandlers(app: App, db: Database, config: Config) {
         }
       }
       const postUrl = accepting ? await permalink(current.postChannel, current.postTs) : undefined;
-      const label = postUrl ? `<${postUrl}|Confession #${id}>` : `Confession *#${id}*`;
+      const ref = postUrl ? `<${postUrl}|#${id}>` : `#${id}`;
       const logVerdict = accepting ? `approved to <#${current.postChannel}>` : "rejected";
       const log = await client.chat.postMessage({
         channel: config.channels.log,
-        text: `${label} was *${logVerdict}*${by}`,
+        text: `Confession *${ref}* was *${logVerdict}*${by}`,
         mrkdwn: true,
         parse: "none",
         link_names: false,
