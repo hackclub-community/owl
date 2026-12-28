@@ -495,16 +495,6 @@ export function registerHandlers(app: App, db: Database, config: Config) {
         )
         .for("update");
       if (!current?.text) return;
-      const logVerdict = accepting ? `approved to <#${current.postChannel}>` : "rejected";
-      const log = await client.chat.postMessage({
-        channel: config.channels.log,
-        text: `Confession *#${id}* was *${logVerdict}*${by}`,
-        mrkdwn: true,
-        parse: "none",
-        link_names: false,
-        unfurl_links: false,
-        unfurl_media: false,
-      });
       async function permalink(channel: string, ts?: string | null) {
         if (!ts) return undefined;
         try {
@@ -515,10 +505,19 @@ export function registerHandlers(app: App, db: Database, config: Config) {
           return undefined;
         }
       }
-      const [logUrl, postUrl] = await Promise.all([
-        permalink(config.channels.log, log.ts),
-        accepting ? permalink(current.postChannel, current.postTs) : undefined,
-      ]);
+      const postUrl = accepting ? await permalink(current.postChannel, current.postTs) : undefined;
+      const ref = postUrl ? `<${postUrl}|#${id}>` : `#${id}`;
+      const logVerdict = accepting ? `approved to <#${current.postChannel}>` : "rejected";
+      const log = await client.chat.postMessage({
+        channel: config.channels.log,
+        text: `Confession *${ref}* was *${logVerdict}*${by}`,
+        mrkdwn: true,
+        parse: "none",
+        link_names: false,
+        unfurl_links: false,
+        unfurl_media: false,
+      });
+      const logUrl = await permalink(config.channels.log, log.ts);
       await client.chat.update({
         channel: config.channels.review,
         ts: reviewTs,
