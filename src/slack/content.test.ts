@@ -433,7 +433,7 @@ describe("input, storage and headings", () => {
     }
     expect(contentBlocks(content, "a".repeat(MAX_BLOCK_TEXT))).toHaveLength(2);
     const large = contentFromBlocks(
-      inlines(text("x"), ...Array.from({ length: 1800 }, () => text(""))),
+      inlines(text("x"), ...Array.from({ length: 1800 }, () => text(" "))),
     );
     expect(() => contentBlocks(large, "a".repeat(MAX_BLOCK_TEXT))).toThrow(byteError);
   });
@@ -441,7 +441,8 @@ describe("input, storage and headings", () => {
 
 describe("hidden characters", () => {
   test.each([
-    ["a\u200Bb", "a[U+200B]b"],
+    ["a\u200Bb", "ab"],
+    ["😭\u200B\u200B ok", "😭 ok"],
     ["abc\u202Edef", "abc[U+202E]def"],
     ["hi\u{E0068}", "hi[U+E0068]"],
     ["a\u{E0100}", "a[U+E0100]"],
@@ -497,14 +498,14 @@ describe("hidden characters", () => {
   });
 
   test("reveals hidden characters in link targets even behind a label", () => {
-    const url = "https://example.com/a\u200Bb";
+    const url = "https://example.com/a\u200Cb";
     expect(contentFromBlocks(inlines({ type: "link", url })).block).toEqual(
-      inlines(text("https://example.com/a[U+200B]b")),
+      inlines(text("https://example.com/a[U+200C]b")),
     );
     expect(contentFromBlocks(inlines({ type: "link", url, text: "site" })).block).toEqual(
-      inlines(text("site (https://example.com/a[U+200B]b)")),
+      inlines(text("site (https://example.com/a[U+200C]b)")),
     );
-    expect(contentFromText(url).text).toBe("https://example.com/a[U+200B]b");
+    expect(contentFromText(url).text).toBe("https://example.com/a[U+200C]b");
     expect(contentFromBlocks(inlines({ type: "link", url: "bad\u2800" })).text).toBe("bad[U+2800]");
   });
 
@@ -518,13 +519,60 @@ describe("hidden characters", () => {
           style: { bold: true },
         }),
       ).block,
-    ).toEqual(inlines({ ...text("[U+2800][U+200B]"), style: { bold: true } }));
+    ).toEqual(inlines({ ...text("[U+2800]"), style: { bold: true } }));
     const emoji = {
       type: "emoji" as const,
       name: "family",
       unicode: "1f468-200d-1f469-200d-1f467",
     };
     expect(contentFromBlocks(inlines(emoji)).block).toEqual(inlines(emoji));
+  });
+
+  test("drops empty elements and sections left after stripping U+200B", () => {
+    const emoji = { type: "emoji" as const, name: "sob", unicode: "1f62d" };
+    const afterEmoji = inlines(emoji, text("\u200B"));
+    expect(contentFromBlocks(afterEmoji).block).toEqual(inlines(emoji));
+    expect(contentFromMarkdown(afterEmoji).block).toEqual(inlines(emoji));
+
+    const multi = rich(
+      section([text("hi"), { ...text("\u200B"), style: { code: true } }]),
+      section([text("\u200B")]),
+      { type: "rich_text_preformatted", elements: [text("\u200B")] },
+      {
+        type: "rich_text_list",
+        style: "bullet",
+        elements: [section([text("item")]), section([text("\u200B")])],
+      },
+    );
+    const expected: RichTextBlock = rich(section([text("hi")]), {
+      type: "rich_text_list",
+      style: "bullet",
+      elements: [section([text("item")])],
+    });
+    expect(contentFromBlocks(multi).block).toEqual(expected);
+    expect(contentFromMarkdown(multi).block).toEqual(expected);
+
+    expect(
+      contentFromBlocks(inlines({ type: "emoji", name: "blank", unicode: "200b" }, text("ok")))
+        .block,
+    ).toEqual(inlines(text("ok")));
+    expect(
+      contentFromBlocks(inlines({ type: "link", url: "https://example.com", text: "\u200B" }))
+        .block,
+    ).toEqual(inlines({ type: "link", url: "https://example.com" }));
+    expect(
+      contentFromBlocks(inlines({ type: "link", url: "javascript:alert(1)", text: "\u200B" }))
+        .block,
+    ).toEqual(inlines(text("javascript:alert(1)")));
+    expect(
+      contentFromBlocks(
+        inlines({ type: "link", url: "https://example.com/a\u200Bb", text: "site" }),
+      ).block,
+    ).toEqual(inlines(text("site (https://example.com/ab)")));
+    expect(() => contentFromText("\u200B")).toThrow();
+    expect(() =>
+      contentFromBlocks(inlines({ type: "emoji", name: "blank", unicode: "200b" })),
+    ).toThrow();
   });
 
   test("leaves emoji sequences and ordinary text alone", () => {
