@@ -77,18 +77,24 @@ function id(value: unknown, prefix: string): string {
   if (!new RegExp(`^[${prefix}][A-Z0-9]+$`).test(result)) return invalid();
   return result;
 }
-function inline(value: unknown): RichTextElement {
+function inline(value: unknown): RichTextElement | null {
   const node = object(value);
   const formatting = style(node.style);
   const styled = formatting ? { style: formatting } : {};
   switch (node.type) {
-    case "text":
-      return { type: "text", text: revealHidden(string(node.text)), ...styled };
+    case "text": {
+      const text = revealHidden(string(node.text));
+      return text ? { type: "text", text, ...styled } : null;
+    }
     case "link": {
       const url = string(node.url);
-      const text = node.text === undefined ? undefined : revealHidden(string(node.text));
+      const text =
+        node.text === undefined ? undefined : revealHidden(string(node.text)) || undefined;
       const revealedURL = revealHidden(url);
-      if (!safeURL(url)) return { type: "text", text: text ?? revealedURL, ...styled };
+      if (!safeURL(url)) {
+        const fallback = text ?? revealedURL;
+        return fallback ? { type: "text", text: fallback, ...styled } : null;
+      }
       if (revealedURL !== url)
         return {
           type: "text",
@@ -133,7 +139,8 @@ function inline(value: unknown): RichTextElement {
           ...unicode.split("-").map((part) => parseInt(part, 16)),
         );
         const revealed = revealHidden(decoded);
-        if (revealed !== decoded) return { type: "text", text: revealed, ...styled };
+        if (revealed !== decoded)
+          return revealed ? { type: "text", text: revealed, ...styled } : null;
       }
       return { type: "emoji", name, ...(unicode === undefined ? {} : { unicode }), ...styled };
     }
@@ -156,19 +163,26 @@ function border(node: Record<string, unknown>): { border?: 0 | 1 } {
   if (node.border !== 0 && node.border !== 1) return invalid();
   return { border: node.border };
 }
-function section(value: unknown): RichTextBlockElement {
+function inlinesOf(value: unknown): RichTextElement[] {
+  return array(value)
+    .map(inline)
+    .filter((element): element is RichTextElement => element !== null);
+}
+function section(value: unknown): RichTextBlockElement | null {
   const node = object(value);
   switch (node.type) {
-    case "rich_text_section":
-      return { type: "rich_text_section", elements: array(node.elements).map(inline) };
-    case "rich_text_quote":
-      return {
-        type: "rich_text_quote",
-        elements: array(node.elements).map(inline),
-        ...border(node),
-      };
+    case "rich_text_section": {
+      const elements = inlinesOf(node.elements);
+      return elements.length ? { type: "rich_text_section", elements } : null;
+    }
+    case "rich_text_quote": {
+      const b = border(node);
+      const elements = inlinesOf(node.elements);
+      return elements.length ? { type: "rich_text_quote", elements, ...b } : null;
+    }
     case "rich_text_preformatted": {
-      const elements = array(node.elements).map(inline);
+      const b = border(node);
+      const elements = inlinesOf(node.elements);
       if (
         !elements.every(
           (element): element is Extract<RichTextElement, { type: "text" | "link" }> =>
@@ -176,16 +190,11 @@ function section(value: unknown): RichTextBlockElement {
         )
       )
         return invalid();
-      return { type: "rich_text_preformatted", elements, ...border(node) };
+      return elements.length ? { type: "rich_text_preformatted", elements, ...b } : null;
     }
     case "rich_text_list": {
       if (node.style !== "bullet" && node.style !== "ordered") return invalid();
-      const elements = array(node.elements).map((value) => {
-        if (object(value).type !== "rich_text_section") return invalid();
-        const result = section(value);
-        if (result.type !== "rich_text_section") return invalid();
-        return result;
-      });
+      const b = border(node);
       if (
         node.indent !== undefined &&
         (!Number.isInteger(node.indent) || Number(node.indent) < 0 || Number(node.indent) > 8)
@@ -196,14 +205,27 @@ function section(value: unknown): RichTextBlockElement {
         (!Number.isSafeInteger(node.offset) || Number(node.offset) < 0)
       )
         return invalid();
-      return {
-        type: "rich_text_list",
-        style: node.style,
-        elements,
-        ...border(node),
-        ...(node.indent === undefined ? {} : { indent: Number(node.indent) }),
-        ...(node.offset === undefined ? {} : { offset: Number(node.offset) }),
-      };
+      const elements = array(node.elements)
+        .map((value) => {
+          if (object(value).type !== "rich_text_section") return invalid();
+          const result = section(value);
+          if (result && result.type !== "rich_text_section") return invalid();
+          return result;
+        })
+        .filter(
+          (item): item is Extract<RichTextBlockElement, { type: "rich_text_section" }> =>
+            item !== null,
+        );
+      return elements.length
+        ? {
+            type: "rich_text_list",
+            style: node.style,
+            elements,
+            ...b,
+            ...(node.indent === undefined ? {} : { indent: Number(node.indent) }),
+            ...(node.offset === undefined ? {} : { offset: Number(node.offset) }),
+          }
+        : null;
     }
     default:
       return invalid();
@@ -241,11 +263,13 @@ function visible(element: RichTextBlockElement): string {
 export function contentFromBlocks(value: unknown): Content {
   boundedJSON(value);
   const blocks = Array.isArray(value) ? array(value) : [value];
-  const elements = blocks.flatMap((value) => {
-    const block = object(value);
-    if (block.type !== "rich_text") return invalid();
-    return array(block.elements).map(section);
-  });
+  const elements = blocks
+    .flatMap((value) => {
+      const block = object(value);
+      if (block.type !== "rich_text") return invalid();
+      return array(block.elements).map(section);
+    })
+    .filter((element): element is RichTextBlockElement => element !== null);
   const block: RichTextBlock = { type: "rich_text", elements };
   const text = elements.map(visible).join("\n");
   if (!text.trim() || text.length > MAX_TEXT)
@@ -443,12 +467,14 @@ function splitElement(element: RichTextBlockElement): RichTextBlockElement[] {
       }));
     });
   }
-  return splitInlines(element.elements, MAX_BLOCK_TEXT).map((elements) =>
-    section({
-      ...element,
-      elements,
-    }),
-  );
+  return splitInlines(element.elements, MAX_BLOCK_TEXT)
+    .map((elements) =>
+      section({
+        ...element,
+        elements,
+      }),
+    )
+    .filter((item): item is RichTextBlockElement => item !== null);
 }
 
 export function contentBlocks(
