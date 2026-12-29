@@ -18,6 +18,7 @@ import {
   approveTwView,
   confirmationView,
   decisionBlocks,
+  escapeSlackText,
   messageFallback,
   MAX_TEXT,
   postView,
@@ -179,23 +180,32 @@ export function registerHandlers(app: App, db: Database, config: Config) {
       });
       return;
     }
-    const rows = await db
-      .select({ id: confessions.id })
+    const pending = await db
+      .select({
+        id: confessions.id,
+        text: confessions.text,
+        reviewTs: confessions.reviewTs,
+        createdAt: confessions.createdAt,
+      })
       .from(confessions)
-      .where(and(eq(confessions.status, "pending"), isNull(confessions.reviewTs)))
+      .where(eq(confessions.status, "pending"))
       .orderBy(asc(confessions.id))
-      .limit(50);
-    let count = 0;
-    for (const row of rows) {
+      .limit(51);
+    const hasMore = pending.length > 50;
+    const rows = hasMore ? pending.slice(0, 50) : pending;
+    async function postReview(id: number, expectedReviewTs: string | null) {
+      let ts: string | null = null;
       await db.transaction(async (tx) => {
         const [post] = await tx
           .select()
           .from(confessions)
           .where(
             and(
-              eq(confessions.id, row.id),
+              eq(confessions.id, id),
               eq(confessions.status, "pending"),
-              isNull(confessions.reviewTs),
+              expectedReviewTs
+                ? eq(confessions.reviewTs, expectedReviewTs)
+                : isNull(confessions.reviewTs),
             ),
           )
           .for("update", { skipLocked: true });
@@ -212,12 +222,100 @@ export function registerHandlers(app: App, db: Database, config: Config) {
           .update(confessions)
           .set({ reviewTs: review.ts, updatedAt: new Date() })
           .where(eq(confessions.id, post.id));
-        count++;
+        ts = review.ts;
       });
+      return ts;
     }
+    async function reviewPermalink(ts: string) {
+      try {
+        const result = await client.chat.getPermalink({
+          channel: config.channels.review,
+          message_ts: ts,
+        });
+        return result.permalink;
+      } catch (error) {
+        console.error("cant get review message permalink?", error);
+        return undefined;
+      }
+    }
+    function preview(text: string) {
+      const collapsed = text.replace(/\s+/g, " ").trim();
+      const chars = [...collapsed];
+      const clipped = chars.length > 80 ? `${chars.slice(0, 79).join("")}…` : collapsed;
+      return escapeSlackText(clipped);
+    }
+    const items: {
+      row: (typeof rows)[number];
+      url?: string;
+      recovered: boolean;
+      failed: boolean;
+    }[] = [];
+    let recovered = 0;
+    for (const row of rows) {
+      let reviewTs = row.reviewTs;
+      let recoveredPost = false;
+      let url: string | undefined;
+      if (!reviewTs) {
+        try {
+          reviewTs = await postReview(row.id, null);
+        } catch (error) {
+          console.error(`couldnt recover post #${row.id}`, error);
+          items.push({ row, recovered: false, failed: true });
+          continue;
+        }
+        if (!reviewTs) continue;
+        recoveredPost = true;
+        recovered++;
+        url = await reviewPermalink(reviewTs);
+      } else {
+        try {
+          const result = await client.chat.getPermalink({
+            channel: config.channels.review,
+            message_ts: reviewTs,
+          });
+          url = result.permalink;
+        } catch (error) {
+          if (slackError(error, "message_not_found")) {
+            try {
+              reviewTs = await postReview(row.id, row.reviewTs);
+            } catch (postError) {
+              console.error(`couldnt recover post #${row.id}`, postError);
+              items.push({ row, recovered: false, failed: true });
+              continue;
+            }
+            if (!reviewTs) continue;
+            recoveredPost = true;
+            recovered++;
+            url = await reviewPermalink(reviewTs);
+          } else {
+            console.error(`couldnt get review permalink for post #${row.id}`, error);
+          }
+        }
+      }
+      items.push({ row, url, recovered: recoveredPost, failed: false });
+    }
+    if (!items.length) {
+      await respond({
+        response_type: "ephemeral",
+        text: "No pending confessions in the backlog.",
+      });
+      return;
+    }
+    const header = `*${items.length}${hasMore ? "+" : ""} pending confession(s)*${recovered ? ` (recovered ${recovered} missing review message(s))` : ""}:`;
+    const lines = items.map(({ row, url, recovered: wasRecovered, failed }) => {
+      const ref = url ? `<${url}|#${row.id}>` : `#${row.id}`;
+      const seconds = Math.floor(row.createdAt.getTime() / 1000);
+      const when = `<!date^${seconds}^{date_short_pretty} at {time}|${row.createdAt.toISOString()}>`;
+      const note = wasRecovered ? ", recovered" : failed ? ", delivery failed" : "";
+      const snippet = preview(row.text);
+      return `• ${ref} (${when}${note})${snippet ? ` — ${snippet}` : ""}`;
+    });
+    if (hasMore) lines.push("_Showing the oldest 50 pending confessions._");
     await respond({
       response_type: "ephemeral",
-      text: `recovered ${count} pending review message(s).`,
+      text: [header, ...lines].join("\n"),
+      unfurl_links: false,
+      unfurl_media: false,
     });
   });
 
