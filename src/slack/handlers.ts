@@ -6,6 +6,8 @@ import type { Database } from "../db/client.js";
 import { confessions, replies } from "../db/schema.js";
 import { authorCredential, newReplyKey, ownsPost, replyKeyCredential } from "./security.js";
 import { registerDmHandlers } from "./dm.js";
+import { registerDmReplyHandlers } from "./dm-reply.js";
+import { postAnonymousReply } from "./replies.js";
 import { attributedTo, byline } from "./demo.js";
 import {
   contentBlocks,
@@ -43,6 +45,7 @@ const commandName = (name: string) => new RegExp(`^/(?:(?:.*-)?(?:dev|demo)-)?${
 
 export function registerHandlers(app: App, db: Database, config: Config) {
   registerDmHandlers(app, db, config);
+  registerDmReplyHandlers(app, db, config);
   const cleared = () => ({
     status: "rejected" as const,
     text: "",
@@ -874,42 +877,9 @@ export function registerHandlers(app: App, db: Database, config: Config) {
       return;
     }
     await ack();
-    let ts: string | undefined;
     try {
-      ({ ts } = await client.chat.postMessage({
-        channel: confession.postChannel,
-        thread_ts: confession.postTs!,
-        text: messageFallback(content.text),
-        mrkdwn: false,
-        parse: "none",
-        link_names: false,
-        blocks: contentBlocks(content),
-        unfurl_links: false,
-        unfurl_media: false,
-      }));
-      if (!ts) throw new Error("Slack returned no reply timestamp");
-      // lock the post so a concurrent unapprove/withdraw either sees this reply or we drop it
-      const kept = await db.transaction(async (tx) => {
-        const [current] = await tx
-          .select({ id: confessions.id })
-          .from(confessions)
-          .where(
-            and(
-              eq(confessions.id, confession.id),
-              eq(confessions.status, "accepted"),
-              eq(confessions.postTs, confession.postTs!),
-              isNull(confessions.repliesLockedAt),
-            ),
-          )
-          .for("share");
-        if (!current) return false;
-        await tx.insert(replies).values({ confessionId: confession.id, ts: ts! });
-        return true;
-      });
-      if (!kept) await client.chat.delete({ channel: confession.postChannel, ts });
+      await postAnonymousReply(db, client, confession, content);
     } catch {
-      // an untracked reply could never be cleaned up, so drop it
-      if (ts) await client.chat.delete({ channel: confession.postChannel, ts }).catch(() => {});
       await client.chat.postEphemeral({
         channel: confession.postChannel,
         user: body.user.id,

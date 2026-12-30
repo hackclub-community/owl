@@ -14,6 +14,7 @@ import {
   type Content,
 } from "./content.js";
 import { attributedTo } from "./demo.js";
+import { promptDmReply } from "./dm-reply.js";
 import { confirmationView, DEMO_NOTICE, noticeView, reviewBlocks } from "./views.js";
 
 const plain = (text: string) => ({ type: "plain_text" as const, text });
@@ -112,6 +113,9 @@ export function registerDmHandlers(app: App, db: Database, config: Config) {
       });
       return;
     }
+    const sender = { user: event.user, channel: event.channel, ts: event.ts };
+    const threaded = "thread_ts" in event ? { thread_ts: event.thread_ts } : {};
+    if (await promptDmReply(db, config, client, { ...sender, ...threaded }, content)) return;
     await client.chat.postMessage({
       channel: event.channel,
       thread_ts,
