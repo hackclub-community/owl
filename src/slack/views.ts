@@ -153,7 +153,7 @@ export function confirmationView(id: number, key: string | null): ModalView {
       {
         type: "section",
         text: plain(
-          `Post #${id} is awaiting review.\n\n${key ? `Your private reply key:\n${key}\n\nSave it now. You will need this key and this Slack account to reply.` : "Your Slack account will be recognized through its salted hash. No reply key is needed."}\n\nUse “Reply anonymously” on your approved post to reply.`,
+          `Post #${id} is awaiting review.\n\n${key ? `Your private reply key:\n${key}\n\nSave it now. You will need this key and this Slack account to reply.` : "Your Slack account will be recognized through its salted hash. No reply key is needed."}\n\nUse “Reply anonymously” on your approved post to reply${key ? "." : `, or DM me “reply ${id}” followed by your message.`}`,
         ),
       },
     ],
@@ -175,7 +175,19 @@ export function replyView(channel: string, ts: string): ModalView {
     private_metadata: JSON.stringify({ channel, ts }),
     submit: plain("Reply"),
     close: plain("Cancel"),
-    blocks: [messageInput("Your reply"), key()],
+    blocks: [
+      messageInput("Your reply"),
+      key(),
+      {
+        type: "context",
+        elements: [
+          {
+            type: "mrkdwn",
+            text: "This box forgets what you typed if it closes. To keep a draft, or to copy links while you write, DM Owl `reply <post number>` and your message (not for private reply key posts).",
+          },
+        ],
+      },
+    ],
   };
 }
 export function suspendRepliesView(
